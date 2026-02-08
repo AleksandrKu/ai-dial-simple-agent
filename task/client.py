@@ -25,40 +25,73 @@ class DialClient:
         # 4. Prepare tools dict where key will be tool name and value will
         # 5. Prepare tools list with tool schemas
         # 6. Optional: print endpoint and tools schemas
-        raise NotImplementedError()
+        if not api_key:
+            raise ValueError("API key is not set")
+
+        self._endpoint = f"{endpoint}/openai/deployments/{deployment_name}/chat/completions"
+        self._api_key = api_key
+
+        self._tools_dict: dict[str, BaseTool] = {}
+        self._tools: list[dict[str, Any]] = []
+        if tools:
+            self._tools_dict = {tool.name: tool for tool in tools}
+            self._tools = [tool.schema for tool in tools]
 
 
     def get_completion(self, messages: list[Message], print_request: bool = True) -> Message:
-        #TODO:
-        # 1. create `headers` dict with:
-        #   - "api-key": self._api_key
-        #   - "Content-Type": "application/json"
+
+        headers = {
+            "api-key": self._api_key,
+            "Content-Type": "application/json"
+        }
         # 2. create `request_data` dict with:
         #   - "messages": [msg.to_dict() for msg in messages]
         #   - "tools": self._tools
+        request_data = {
+            "messages": [msg.to_dict() for msg in messages],
+            "tools": self._tools
+        }
         # 3. Optional: print request (message history)
+        # if print_request:
+            # print(json.dumps(request_data, indent=2))
+            # print('print_request  is True')
         # 4. Make POST request (requests) with:
         #   - url=self._endpoint
         #   - headers=headers
         #   - json=request_data
+        response = requests.post(url=self._endpoint, headers=headers, json=request_data)
         # 5. If response status code is 200:
-        #   - get response as json
-        #   - get "choices" from response json
-        #   - get first choice
-        #   - Optional: print choice
-        #   - Get `message` from `choice` and assign to `message_data` variable
-        #   - Get `content` from `message` and assign to `content` variable
-        #   - Get `tool_calls` from `message` and assign to `tool_calls` variable
-        #   - Create `ai_response` Message (with AI role, `content` and `tool_calls`)
-        #   - If `choice` `finish_reason` is `tool_calls`:
-        #       Yes:
-        #           - append `ai_response` to `messages`
-        #           - call `_process_tool_calls` with `tool_calls` and assign result to `tool_messages` variable
-        #           - add `tool_messages` to `messages` (use `extend` method)
-        #           - make recursive call (return `get_completion` with `messages` and `print_request`)
-        #       No: return `ai_response` (final assistant response)
+
         # Otherwise raise exception
-        raise NotImplementedError()
+        if response.status_code != 200:
+            raise Exception(f"HTTP {response.status_code}: {response.text}")
+        #   - get response as json
+        response_json = response.json()
+        #   - get "choices" from response json
+        choices = response_json.get("choices", [])
+        if not choices:
+            raise Exception("No choices in response")
+        #   - get first choice
+        choice = choices[0]
+        #   - Get `message` from `choice` and assign to `message_data` variable
+        message_data = choice.get("message", {})
+        #   - Get `content` from `message` and assign to `content` variable
+        content = message_data.get("content", "")
+        #   - Get `tool_calls` from `message` and assign to `tool_calls` variable
+        tool_calls = message_data.get("tool_calls")
+        #   - Create `ai_response` Message (with AI role, `content` and `tool_calls`)
+        ai_response = Message(role=Role.AI, content=content, tool_calls=tool_calls)
+
+        if choice.get("finish_reason") == "tool_calls":
+            # - append `ai_response` to `messages`
+            # - call `_process_tool_calls` with `tool_calls` and assign result to `tool_messages` variable
+            # - add `tool_messages` to `messages` (use `extend` method)
+            # - make recursive call (return `get_completion` with `messages` and `print_request`)
+            messages.append(ai_response)
+            tool_messages = self._process_tool_calls(tool_calls or [])
+            messages.extend(tool_messages)
+            return self.get_completion(messages, print_request)
+        return ai_response
 
 
     def _process_tool_calls(self, tool_calls: list[dict[str, Any]]) -> list[Message]:
@@ -83,11 +116,26 @@ class DialClient:
             #      between Assistant message `tool_calls[i][id]` and message in history.
             #      In case if no Tool message presented in history (no message at all or with different tool_call_id),
             #      then LLM with answer with Error (that not find tool message with specified id).
-            raise NotImplementedError()
+            tool_call_id = tool_call.get("id")
+            function = tool_call.get("function", {})
+            function_name = function.get("name")
+            arguments = json.loads(function.get("arguments", "{}"))
+            tool_execution_result = self._call_tool(function_name, arguments)
+            tool_messages.append(
+                Message(
+                    role=Role.TOOL,
+                    name=function_name,
+                    tool_call_id=tool_call_id,
+                    content=tool_execution_result
+                )
+            )
+            print(f"FUNCTION '{function_name}'\n{tool_execution_result}\n{'-'*50}")
 
         return tool_messages
 
     def _call_tool(self, function_name: str, arguments: dict[str, Any]) -> str:
-        #TODO:
         # Get tool from `__tools_dict`, id present then return executed result, otherwise return `f"Unknown function: {function_name}"`
-        raise NotImplementedError()
+        tool = self._tools_dict.get(function_name)
+        if tool:
+            return tool.execute(arguments)
+        return f"Unknown function: {function_name}"
