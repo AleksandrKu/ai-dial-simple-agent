@@ -17,6 +17,7 @@ load_dotenv()
 
 DIAL_ENDPOINT = os.getenv("DIAL_URL")
 MODEL_NAME = os.getenv("MODEL_NAME")
+STREAM_RESPONSES = os.getenv("STREAM_RESPONSES", "false").lower() in {"1", "true", "yes", "y"}
 API_KEY = os.getenv("DIAL_API_KEY")
 if not API_KEY:
     raise ValueError("DIAL_API_KEY is not set")
@@ -63,9 +64,10 @@ def main():
             continue
 
         conversation.add_message(Message(role=Role.USER, content=user_input))
-        ai_response = dial_client.get_completion(conversation.get_messages())
+        ai_response = dial_client.get_completion(conversation.get_messages(), stream=STREAM_RESPONSES)
         conversation.add_message(ai_response)
-        print(ai_response.content)
+        if not STREAM_RESPONSES:
+            print(ai_response.content)
 
 
 main()

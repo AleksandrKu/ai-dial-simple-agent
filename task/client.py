@@ -38,7 +38,7 @@ class DialClient:
             self._tools = [tool.schema for tool in tools]
 
 
-    def get_completion(self, messages: list[Message], print_request: bool = True) -> Message:
+    def get_completion(self, messages: list[Message], print_request: bool = True, stream: bool = False) -> Message:
 
         headers = {
             "api-key": self._api_key,
@@ -59,6 +59,24 @@ class DialClient:
         #   - url=self._endpoint
         #   - headers=headers
         #   - json=request_data
+        if stream:
+            print('stream is True')
+            message_data, finish_reason = self._get_completion_stream(
+                request_data=request_data,
+                headers=headers,
+            )
+            content = message_data.get("content", "")
+            tool_calls = message_data.get("tool_calls")
+            ai_response = Message(role=Role.AI, content=content, tool_calls=tool_calls)
+
+            if finish_reason == "tool_calls":
+                messages.append(ai_response)
+                tool_messages = self._process_tool_calls(tool_calls or [])
+                messages.extend(tool_messages)
+                return self.get_completion(messages, print_request, stream=stream)
+
+            return ai_response
+
         response = requests.post(url=self._endpoint, headers=headers, json=request_data)
         # 5. If response status code is 200:
 
@@ -90,8 +108,93 @@ class DialClient:
             messages.append(ai_response)
             tool_messages = self._process_tool_calls(tool_calls or [])
             messages.extend(tool_messages)
-            return self.get_completion(messages, print_request)
+            return self.get_completion(messages, print_request, stream=stream)
         return ai_response
+
+    def _get_completion_stream(
+        self,
+        request_data: dict[str, Any],
+        headers: dict[str, str],
+    ) -> tuple[dict[str, Any], str | None]:
+        request_data = dict(request_data)
+        request_data["stream"] = True
+
+        response = requests.post(
+            url=self._endpoint,
+            headers=headers,
+            json=request_data,
+            stream=True,
+        )
+        if response.status_code != 200:
+            raise Exception(f"HTTP {response.status_code}: {response.text}")
+
+        content_parts: list[str] = []
+        tool_calls_acc: list[dict[str, Any]] = []
+        finish_reason: str | None = None
+
+        for raw_line in response.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:"):].strip()
+            if data == "[DONE]":
+                break
+
+            try:
+                payload = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+
+            choices = payload.get("choices", [])
+            if not choices:
+                continue
+            choice = choices[0]
+            finish_reason = choice.get("finish_reason") or finish_reason
+            delta = choice.get("delta", {})
+
+            if "content" in delta:
+                content_piece = delta.get("content") or ""
+                if content_piece:
+                    print(content_piece, end="", flush=True)
+                    content_parts.append(content_piece)
+
+            if "tool_calls" in delta:
+                self._merge_tool_calls(tool_calls_acc, delta.get("tool_calls") or [])
+
+        if content_parts:
+            print()
+
+        message_data: dict[str, Any] = {"content": "".join(content_parts)}
+        if tool_calls_acc:
+            message_data["tool_calls"] = tool_calls_acc
+        return message_data, finish_reason
+
+    def _merge_tool_calls(
+        self,
+        acc: list[dict[str, Any]],
+        deltas: list[dict[str, Any]],
+    ) -> None:
+        for delta in deltas:
+            index = delta.get("index", 0)
+            while len(acc) <= index:
+                acc.append({
+                    "id": None,
+                    "type": "function",
+                    "function": {"name": None, "arguments": ""}
+                })
+
+            if "id" in delta:
+                acc[index]["id"] = delta["id"]
+            if "type" in delta:
+                acc[index]["type"] = delta["type"]
+
+            function_delta = delta.get("function") or {}
+            if "name" in function_delta:
+                acc[index]["function"]["name"] = function_delta["name"]
+            if "arguments" in function_delta:
+                acc[index]["function"]["arguments"] += function_delta["arguments"]
 
 
     def _process_tool_calls(self, tool_calls: list[dict[str, Any]]) -> list[Message]:
